@@ -99,25 +99,27 @@ def parse_tags(text: str, style: SSAStyle = SSAStyle.DEFAULT_STYLE,
     Newline and non-breakable space overrides are left as-is.
     
     Supported override tags:
-    
+
     - i, b, u, s
     - fn
     - r (with or without style name)
-    
+    - c or 1c (primary color)
+    - 1a (primary color alpha)
+
     """
     if styles is None:
         styles = {}
-    
+
     fragments = SSAEvent.OVERRIDE_SEQUENCE.split(text)
     if len(fragments) == 1:
         if skip_empty_fragments and not text:
             return []
         else:
             return [(text, style)]
-    
+
     def apply_overrides(all_overrides: str) -> SSAStyle:
         s = style.copy()
-        for tag in re.findall(r"\\[ibusp][0-9]|\\r[a-zA-Z_0-9 ]*|\\fn[a-zA-Z_0-9 ]+", all_overrides):
+        for tag in re.findall(r"\\[ibusp][0-9]|\\r[a-zA-Z_0-9 ]*|\\fn[a-zA-Z_0-9 ]+|\\1?c&H[0-9a-fA-F]+&|\\1a&H[0-9a-fA-F]+&", all_overrides):
             if tag == r"\r":
                 s = style.copy() # reset to original line style
             elif tag.startswith(r"\r"):
@@ -128,6 +130,15 @@ def parse_tags(text: str, style: SSAStyle = SSAStyle.DEFAULT_STYLE,
             elif tag.startswith(r"\fn"):
                 fontname = tag[3:]
                 s.fontname = fontname
+            elif tag.startswith((r"\c", r"\1c")):
+                # primary color, eg. {\c&HBBGGRR&} or {\1c&HBBGGRR&}
+                hex_part = tag[tag.index("&H") + 2:].rstrip("&")[-6:].zfill(6)
+                b, g, r = (int(hex_part[i:i + 2], 16) for i in (0, 2, 4))
+                s.primarycolor = Color(r, g, b, s.primarycolor.a)
+            elif tag.startswith(r"\1a"):
+                # primary color alpha, eg. {\1a&H80&}
+                hex_part = tag[tag.index("&H") + 2:].rstrip("&")
+                s.primarycolor = Color(s.primarycolor.r, s.primarycolor.g, s.primarycolor.b, int(hex_part, 16))
             else:
                 if "i" in tag:
                     s.italic = "1" in tag
