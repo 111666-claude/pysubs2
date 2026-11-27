@@ -159,6 +159,17 @@ official name is "Synchronized Accessible Media Interchange".
 
 Implemented in :class:`pysubs2.formats.sami.SAMIFormat`.
 
+A SAMI file can contain several language tracks in parallel, distinguished by the ``Class`` attribute of ``<P>``
+elements (eg. ``<P Class=ENUSCC>``). By default, the first class track appearing in the document is read;
+other languages are never mixed into it. You can select a track explicitly with the ``class_`` keyword argument:
+
+    >>> subs = pysubs2.SSAFile.from_string(sami_text, class_="ENUSCC")
+
+Paragraphs without a ``Class`` attribute form their own track, selectable by passing an empty string (``class_=""``).
+An empty ``<P>`` paragraph of the selected class is treated as a screen-clearing event, ending the subtitle interval
+started by the previous ``<SYNC>``. If the requested class is not present in the file, :class:`ValueError` is raised;
+a file without any textual content reads as an empty :class:`pysubs2.SSAFile`.
+
 Example file::
 
     <SAMI>
@@ -172,6 +183,10 @@ Example file::
 
 .. versionchanged:: 1.8.0
    Added basic support for SAMI subtitle format.
+
+.. versionchanged:: 1.9.0
+   Multi-language SAMI files are parsed per ``Class`` track instead of being merged
+   into a single subtitle; added the ``class_`` keyword argument.
 
 OpenAI Whisper
 ~~~~~~~~~~~~~~

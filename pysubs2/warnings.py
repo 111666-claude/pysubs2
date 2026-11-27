@@ -1,6 +1,7 @@
 __all__ = [
     "PossibleMissedSubtitleWarning",
     "Pysubs2Warning",
+    "SAMITimestampWarning",
     "SubtitleAttributeWarning",
     "TimestampOverflow",
     "TimestampUnderflow",
@@ -17,6 +18,10 @@ class PossibleMissedSubtitleWarning(Pysubs2Warning):
 
 class SubtitleAttributeWarning(Pysubs2Warning):
     """Generic warning related to a subtitle event attribute"""
+
+
+class SAMITimestampWarning(SubtitleAttributeWarning):
+    """SAMI ``<SYNC>`` elements are not ordered by their ``Start`` timestamp"""
 
 
 class TimestampOverflow(SubtitleAttributeWarning):

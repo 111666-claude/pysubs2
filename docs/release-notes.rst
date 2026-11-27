@@ -1,6 +1,15 @@
 Release Notes
 =============
 
+**1.9.0** --- unreleased
+
+- SAMI reader now handles multi-language files: ``<P>`` paragraphs of different ``Class`` tracks are no longer
+  concatenated into one garbled subtitle. A track can be selected with the new ``class_`` keyword argument
+  (eg. ``SSAFile.from_string(text, class_="ENUSCC")``); when not given, the first class track in the document
+  is selected deterministically. Blank ``<P>`` paragraphs end the current subtitle interval, out-of-order
+  ``<SYNC>`` timestamps emit :class:`pysubs2.warnings.SAMITimestampWarning`, and a missing class raises
+  :class:`ValueError`
+
 **1.8.1** --- released on 2026-03-19
 
 - TMP subtitle writer now supports newlines, patch by CK-Explorer (https://github.com/CK-Explorer)
