@@ -105,11 +105,17 @@ Example file::
 WebVTT
 ~~~~~~
 
-Time-based format similar to SubRip, format identifier is ``"vtt"``. Currently implemented
-as a flavour of SubRip, with no extra support for WebVTT-specific features like styles or subtitle alignment.
+Time-based format similar to SubRip, format identifier is ``"vtt"``. Cue identifiers and cue
+settings (``line``, ``position``, ``size``, ``align``, ``vertical``) are preserved in
+:attr:`SSAEvent.vtt_id` and :attr:`SSAEvent.vtt_settings`; ``NOTE`` (comment), ``STYLE`` and
+``REGION`` blocks are skipped on input. There is no support for WebVTT styles or regions.
 `Link to WebVTT specification <https://developer.mozilla.org/en-US/docs/Web/API/WebVTT_API>`_, official name is
 "Web Video Text Tracks Format".
 Implemented in :class:`pysubs2.formats.webvtt.WebVTTFormat`.
+
+.. versionchanged:: 1.8.1
+   Cue identifiers and cue settings are now read and written; comment blocks no longer
+   leak into subtitle text.
 
 Example file::
 

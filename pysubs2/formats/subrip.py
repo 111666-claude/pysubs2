@@ -115,23 +115,29 @@ class SubripFormat(FormatBase):
             # Handle the general case.
             s = "".join(lines).strip()
             s = re.sub(r"\n+ *\d+ *$", "", s) # strip number of next subtitle
-            if not keep_html_tags:
-                s = re.sub(r"< *i *>", r"{\\i1}", s)
-                s = re.sub(r"< */ *i *>", r"{\\i0}", s)
-                s = re.sub(r"< *s *>", r"{\\s1}", s)
-                s = re.sub(r"< */ *s *>", r"{\\s0}", s)
-                s = re.sub(r"< *u *>", r"{\\u1}", s)
-                s = re.sub(r"< */ *u *>", r"{\\u0}", s)
-                s = re.sub(r"< *b *>", r"{\\b1}", s)
-                s = re.sub(r"< */ *b *>", r"{\\b0}", s)
-            if not (keep_html_tags or keep_unknown_html_tags):
-                s = re.sub(r"< */? *[a-zA-Z][^>]*>", "", s) # strip other HTML tags
+            s = cls._html_tags_to_ssa(s, keep_html_tags, keep_unknown_html_tags)
             s = re.sub(r"\n", r"\\N", s) # convert newlines
             return s
 
         for (start, end), lines in zip(timestamps, following_lines):
             e = SSAEvent(start=start, end=end, text=prepare_text(lines))
             subs.append(e)
+
+    @staticmethod
+    def _html_tags_to_ssa(s: str, keep_html_tags: bool, keep_unknown_html_tags: bool) -> str:
+        """Convert supported HTML tags to SubStation override tags (see :meth:`from_file()`)."""
+        if not keep_html_tags:
+            s = re.sub(r"< *i *>", r"{\\i1}", s)
+            s = re.sub(r"< */ *i *>", r"{\\i0}", s)
+            s = re.sub(r"< *s *>", r"{\\s1}", s)
+            s = re.sub(r"< */ *s *>", r"{\\s0}", s)
+            s = re.sub(r"< *u *>", r"{\\u1}", s)
+            s = re.sub(r"< */ *u *>", r"{\\u0}", s)
+            s = re.sub(r"< *b *>", r"{\\b1}", s)
+            s = re.sub(r"< */ *b *>", r"{\\b0}", s)
+        if not (keep_html_tags or keep_unknown_html_tags):
+            s = re.sub(r"< */? *[a-zA-Z][^>]*>", "", s) # strip other HTML tags
+        return s
 
     @classmethod
     def to_file(cls, subs: "SSAFile", fp: TextIO, format_: str, **kwargs: Unpack[WriterArgs]) -> None:
@@ -159,36 +165,41 @@ class SubripFormat(FormatBase):
         apply_styles: bool = kwargs.get("apply_styles", True)
         keep_ssa_tags: bool = kwargs.get("keep_ssa_tags", False)
 
-        def prepare_text(text: str, style: SSAStyle) -> str:
-            text = text.replace(r"\h", " ")
-            text = text.replace(r"\n", "\n")
-            text = text.replace(r"\N", "\n")
-
-            body = []
-            if keep_ssa_tags:
-                body.append(text)
-            else:
-                for fragment, sty in parse_tags(text, style, subs.styles):
-                    if apply_styles:
-                        if sty.italic:
-                            fragment = f"<i>{fragment}</i>"
-                        if sty.underline:
-                            fragment = f"<u>{fragment}</u>"
-                        if sty.strikeout:
-                            fragment = f"<s>{fragment}</s>"
-                    body.append(fragment)
-
-            return re.sub("\n+", "\n", "".join(body).strip())
-
         for lineno, line in enumerate(cls._get_visible_lines(subs), 1):
             start = cls.ms_to_timestamp(line.start)
             end = cls.ms_to_timestamp(line.end)
-            text = prepare_text(line.text, subs.styles.get(line.style, SSAStyle.DEFAULT_STYLE))
+            text = cls._prepare_output_text(
+                line.text, subs.styles.get(line.style, SSAStyle.DEFAULT_STYLE), subs,
+                apply_styles=apply_styles, keep_ssa_tags=keep_ssa_tags)
 
             print(lineno, file=fp)
             print(start, "-->", end, file=fp)
             print(text, end="\n\n", file=fp)
             lineno += 1
+
+    @staticmethod
+    def _prepare_output_text(text: str, style: SSAStyle, subs: "SSAFile",
+                             apply_styles: bool, keep_ssa_tags: bool) -> str:
+        """Convert SubStation override tags to HTML tags for output (see :meth:`to_file()`)."""
+        text = text.replace(r"\h", " ")
+        text = text.replace(r"\n", "\n")
+        text = text.replace(r"\N", "\n")
+
+        body = []
+        if keep_ssa_tags:
+            body.append(text)
+        else:
+            for fragment, sty in parse_tags(text, style, subs.styles):
+                if apply_styles:
+                    if sty.italic:
+                        fragment = f"<i>{fragment}</i>"
+                    if sty.underline:
+                        fragment = f"<u>{fragment}</u>"
+                    if sty.strikeout:
+                        fragment = f"<s>{fragment}</s>"
+                body.append(fragment)
+
+        return re.sub("\n+", "\n", "".join(body).strip())
 
     @classmethod
     def _get_visible_lines(cls, subs: "SSAFile") -> list[SSAEvent]:

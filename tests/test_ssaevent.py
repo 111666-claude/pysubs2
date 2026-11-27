@@ -84,5 +84,6 @@ def test_fields() -> None:
     with pytest.warns(DeprecationWarning):
         assert e.FIELDS == frozenset([
             "start", "end", "text", "marked", "layer", "style",
-            "name", "marginl", "marginr", "marginv", "effect", "type"
+            "name", "marginl", "marginr", "marginv", "effect", "type",
+            "vtt_id", "vtt_settings",
         ])

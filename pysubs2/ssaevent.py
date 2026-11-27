@@ -37,6 +37,9 @@ class SSAEvent:
         marginv: Vertical margin
         effect: Line effect
         type: Line type (Dialogue/Comment)
+        vtt_id: Cue identifier (WebVTT only, empty string when the cue has no identifier)
+        vtt_settings: Cue settings such as ``line``, ``position``, ``size`` or ``align``
+            (WebVTT only, empty dict when the cue has no settings)
 
     """
     OVERRIDE_SEQUENCE: ClassVar[re.Pattern[str]] = re.compile(r"{[^}]*}")
@@ -53,6 +56,8 @@ class SSAEvent:
     marginv: int = 0
     effect: str = ""
     type: Literal["Dialogue", "Comment"] = "Dialogue"
+    vtt_id: str = ""
+    vtt_settings: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @property
     def FIELDS(self) -> frozenset[str]:
@@ -142,7 +147,9 @@ class SSAEvent:
 
     def copy(self) -> "SSAEvent":
         """Return a copy of the SSAEvent."""
-        return SSAEvent(**self.as_dict())
+        new = SSAEvent(**self.as_dict())
+        new.vtt_settings = dict(self.vtt_settings)  # do not share the mutable dict
+        return new
 
     def as_dict(self) -> dict[str, Any]:
         # dataclasses.asdict() would recursively dictify Color objects, which we don't want
