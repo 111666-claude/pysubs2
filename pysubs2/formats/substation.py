@@ -1,5 +1,6 @@
 # mypy: disable-error-code="override"
 
+import dataclasses
 import logging
 import re
 import warnings
@@ -61,6 +62,115 @@ EVENT_FIELDS = {
     "ass": ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"],
     "ssa": ["marked", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
 }
+
+#: Default field order for Style ``Format:`` lines, including the leading
+#: ``Name`` field (which is the key in :attr:`SSAFile.styles`, not an
+#: :class:`SSAStyle` attribute).
+DEFAULT_STYLE_FORMAT_FIELDS = {
+    "ass": ["name", *STYLE_FIELDS["ass"]],
+    "ssa": ["name", *STYLE_FIELDS["ssa"]],
+}
+
+#: Spelling differences between Format line field names (normalized to
+#: lowercase with whitespace removed) and pysubs2 attribute names.
+FORMAT_FIELD_ALIASES = {
+    # ASS/SSA Format lines use British "Colour", pysubs2 uses "color"
+    "primarycolour": "primarycolor",
+    "secondarycolour": "secondarycolor",
+    "tertiarycolour": "tertiarycolor",
+    "outlinecolour": "outlinecolor",
+    "backcolour": "backcolor",
+    # some files write "Actor" instead of "Name" in Events Format lines
+    "actor": "name",
+}
+
+#: Matches a ``Format:`` line, allowing whitespace before the colon and
+#: lowercase spelling.
+FORMAT_LINE_RE = re.compile(r"^format\s*:", re.IGNORECASE)
+
+#: SSAEvent attributes that may be set from an Events Format line.
+EVENT_FORMAT_ATTRIBUTES = frozenset(
+    field.name for field in dataclasses.fields(SSAEvent) if field.name != "type"
+)
+
+#: SSAStyle attributes that may be set from a Styles Format line.
+#: ``drawing`` is not a SubStation Style field.
+STYLE_FORMAT_ATTRIBUTES = frozenset(
+    field.name for field in dataclasses.fields(SSAStyle) if field.name != "drawing"
+)
+
+
+def normalize_format_field(raw_name: str) -> str:
+    """
+    Normalize a field name from a SubStation ``Format:`` line to the
+    corresponding pysubs2 attribute name.
+
+    Whitespace is removed and the name is lowercased; known spelling
+    differences (``PrimaryColour`` -> ``primarycolor``,
+    ``Actor`` -> ``name``, ...) are aliased.
+    """
+    name = re.sub(r"\s+", "", raw_name).lower()
+    return FORMAT_FIELD_ALIASES.get(name, name)
+
+
+def parse_format_fields(format_line: str) -> list[str]:
+    """
+    Parse a SubStation ``Format:`` line (either the full line or the part
+    after the colon) into normalized pysubs2 field names in declared order.
+
+    The Style ``Name`` field is returned as ``"name"``; when parsing a
+    Style line, this value is the style dictionary key.
+    """
+    body = format_line
+    if ":" in body:
+        body = body.split(":", 1)[1]
+
+    fields: list[str] = []
+    for raw_field in body.split(","):
+        # Keep empty names as positional placeholders: they still consume
+        # a column in data lines, they just cannot be mapped to an attribute.
+        fields.append(normalize_format_field(raw_field))
+    return fields
+
+
+def split_format_payload(payload: str, format_fields: list[str]) -> list[str]:
+    """
+    Split the comma-separated values of a Format-governed line, returning
+    values aligned one-to-one with ``format_fields``.
+
+    The ``Text`` field is free-form and may itself contain commas. When the
+    data has more comma-separated parts than declared fields, the surplus
+    parts are merged back into the ``Text`` slot. Fields declared after
+    ``Text`` keep taking the last positional values, so this also works when
+    a custom Format line does not place ``Text`` last.
+
+    If no ``Text`` field is declared, surplus parts are merged into the
+    last declared field (historical greedy-last behaviour). When the data
+    has fewer parts than fields, the short list is returned and missing
+    trailing fields fall back to dataclass defaults.
+    """
+    if not format_fields:
+        return []
+
+    raw_values = payload.split(",")
+    field_count = len(format_fields)
+
+    if len(raw_values) <= field_count:
+        return raw_values
+
+    try:
+        text_index = format_fields.index("text")
+    except ValueError:
+        text_index = field_count - 1
+
+    fields_after_text = field_count - text_index - 1
+    tail_start = len(raw_values) - fields_after_text
+
+    head = raw_values[:text_index]
+    greedy_value = ",".join(raw_values[text_index:tail_start])
+    tail = raw_values[tail_start:] if fields_after_text else []
+
+    return [*head, greedy_value, *tail]
 
 #: Largest timestamp allowed in SubStation, ie. 9:59:59.99.
 MAX_REPRESENTABLE_TIME = make_time(h=10) - 10
@@ -215,19 +325,30 @@ class SubstationFormat(FormatBase):
         inside_aegisub_section = False
         inside_font_section = False
         inside_graphic_section = False
+        inside_events_section = False
+        inside_styles_section = False
         current_attachment_name = None
         current_attachment_lines_buffer: list[str] = []
         current_attachment_is_font = None
+
+        # Field orders taken from the latest Format: line in each section.
+        # They default to the historical hardcoded orders, so files without
+        # a Format: line keep parsing exactly as before.
+        event_format_fields: list[str] = list(EVENT_FIELDS[format_])
+        style_format_fields: list[str] = list(DEFAULT_STYLE_FORMAT_FIELDS[format_])
 
         for lineno, line in enumerate(fp, 1):
             line = line.strip()
 
             if SECTION_HEADING.match(line):
                 logger.debug("at line %d: section heading %s", lineno, line)
-                inside_info_section = "Info" in line
-                inside_aegisub_section = "Aegisub" in line
-                inside_font_section = "Fonts" in line
-                inside_graphic_section = "Graphics" in line
+                heading = line.lower()
+                inside_info_section = "info" in heading
+                inside_aegisub_section = "aegisub" in heading
+                inside_font_section = "fonts" in heading
+                inside_graphic_section = "graphics" in heading
+                inside_events_section = "events" in heading
+                inside_styles_section = "styles" in heading
             elif inside_info_section or inside_aegisub_section:
                 if line.startswith(";"):
                     continue  # skip comments
@@ -263,17 +384,59 @@ class SubstationFormat(FormatBase):
                 elif line:
                     # add non-empty line to current buffer
                     current_attachment_lines_buffer.append(line)
+            elif FORMAT_LINE_RE.match(line):
+                # Each section's Format: line determines how subsequent
+                # Style/Dialogue/Comment lines are interpreted. Multiple
+                # declarations are allowed - the latest one wins for the
+                # lines that follow it.
+                format_fields = parse_format_fields(line)
+                if not any(format_fields):
+                    # empty Format: line - keep the current/default order
+                    logger.debug("at line %d: ignoring empty Format line %s", lineno, line)
+                elif inside_events_section:
+                    event_format_fields = format_fields
+                elif inside_styles_section:
+                    style_format_fields = format_fields
+                elif "start" in format_fields and "end" in format_fields:
+                    # be lenient towards non-standard section headings
+                    event_format_fields = format_fields
+                elif "name" in format_fields and (
+                    "fontname" in format_fields or "primarycolor" in format_fields
+                ):
+                    style_format_fields = format_fields
+                else:
+                    logger.debug("at line %d: ignoring unrecognized Format line %s", lineno, line)
             elif line.startswith("Style:"):
                 _, rest = line.split(":", 1)
-                buf = rest.strip().split(",")
-                name, *raw_fields = buf
-                field_dict = {f: cls._string_to_field(f, v, format_) for f, v in zip(STYLE_FIELDS[format_], raw_fields)}
-                sty = SSAStyle(**field_dict)
-                subs.styles[name] = sty
+                try:
+                    style_name, field_dict = cls._read_style_fields(
+                        rest, style_format_fields, format_, lineno
+                    )
+                    sty = SSAStyle(**field_dict)
+                except ValueError as exc:
+                    parse_error = ValueError(
+                        f"{exc} (line {lineno}): {line!r}"
+                    )
+                    parse_error.lineno = lineno  # type: ignore[attr-defined]
+                    parse_error.source_line = line  # type: ignore[attr-defined]
+                    raise parse_error from exc
+                if style_name is None:
+                    # Format line did not declare the Name column
+                    style_name = f"pysubs2-style-{len(subs.styles) + 1}"
+                subs.styles[style_name] = sty
             elif line.startswith(("Dialogue:", "Comment:")):
                 ev_type, rest = line.split(":", 1)
-                raw_fields = rest.strip().split(",", len(EVENT_FIELDS[format_])-1)
-                field_dict = {f: cls._string_to_field(f, v, format_) for f, v in zip(EVENT_FIELDS[format_], raw_fields)}
+                try:
+                    field_dict = cls._read_event_fields(
+                        rest, event_format_fields, format_, lineno
+                    )
+                except ValueError as exc:
+                    parse_error = ValueError(
+                        f"{exc} ({ev_type} at line {lineno}): {line!r}"
+                    )
+                    parse_error.lineno = lineno  # type: ignore[attr-defined]
+                    parse_error.source_line = line  # type: ignore[attr-defined]
+                    raise parse_error from exc
                 field_dict["type"] = ev_type
                 ev = SSAEvent(**field_dict)
                 subs.events.append(ev)
@@ -292,13 +455,69 @@ class SubstationFormat(FormatBase):
             current_attachment_lines_buffer.clear()
             current_attachment_name = None
 
+    @classmethod
+    def _read_event_fields(
+        cls,
+        rest: str,
+        format_fields: list[str],
+        format_: str,
+        lineno: int | None = None,
+    ) -> dict[str, Any]:
+        """
+        Split and parse a Dialogue/Comment payload according to the fields
+        declared by the current Events ``Format:`` line.
+
+        Fields missing from either the Format line or the data line fall
+        back to :class:`SSAEvent` defaults; unknown Format columns are
+        skipped while still taking up their positional value.
+        """
+        values = split_format_payload(rest.strip(), format_fields)
+        field_dict: dict[str, Any] = {}
+        for field, value in zip(format_fields, values):
+            if field not in EVENT_FORMAT_ATTRIBUTES:
+                continue
+            field_dict[field] = cls._string_to_field(field, value, format_, lineno)
+        return field_dict
+
+    @classmethod
+    def _read_style_fields(
+        cls,
+        rest: str,
+        format_fields: list[str],
+        format_: str,
+        lineno: int | None = None,
+    ) -> tuple[str | None, dict[str, Any]]:
+        """
+        Split and parse a Style payload according to the fields declared by
+        the current Styles ``Format:`` line.
+
+        Returns the style name (dictionary key, from the ``Name`` column)
+        and a dict of :class:`SSAStyle` attributes.
+        """
+        values = rest.strip().split(",")
+        style_name: str | None = None
+        field_dict: dict[str, Any] = {}
+        for field, value in zip(format_fields, values):
+            if field == "name":
+                # Style Name is the dictionary key. Strip surrounding
+                # whitespace so references resolve even when Name is not
+                # the first column and values are written as ", Name".
+                style_name = value.strip()
+            elif field not in STYLE_FORMAT_ATTRIBUTES:
+                continue
+            else:
+                field_dict[field] = cls._string_to_field(field, value, format_, lineno)
+        return style_name, field_dict
+
     @staticmethod
-    def _string_to_field(field: str, value: str, format_: str) -> Any:
+    def _string_to_field(field: str, value: str, format_: str, lineno: int | None = None) -> Any:
         """Parse SSAEvent/SSAStyle field value"""
         # Per issue #45, we should handle the case where there is extra whitespace around the values.
         # Extra whitespace is removed in non-string fields where it would break the parser otherwise,
         # and in font name (where it doesn't really make sense). It is preserved in Dialogue string
         # fields like Text, Name and Effect (to avoid introducing unnecessary change to parser output).
+
+        location = f" (line {lineno})" if lineno is not None else ""
 
         match field:
             case "start" | "end":
@@ -314,6 +533,7 @@ class SubstationFormat(FormatBase):
                 if m is None:
                     m = TIMESTAMP_SHORT.match(value)
                     if m is None:
+                        # Line location is added by the caller (from_file).
                         raise ValueError(f"Failed to parse {field} timestamp: {value!r}")
 
                 return sign * timestamp_to_ms(m.groups())
@@ -322,7 +542,7 @@ class SubstationFormat(FormatBase):
                 try:
                     return rgba_to_color(value)
                 except ValueError:
-                    warnings.warn(f"Failed to parse {field}, using default", SubtitleAttributeWarning)
+                    warnings.warn(f"Failed to parse {field}, using default{location}", SubtitleAttributeWarning)
                     return getattr(SSAStyle.DEFAULT_STYLE, field)
             case "bold" | "underline" | "italic" | "strikeout":
                 return value != "0"
@@ -331,20 +551,20 @@ class SubstationFormat(FormatBase):
                 try:
                     return int(value)
                 except ValueError:
-                    warnings.warn(f"Failed to parse {field}, using default", SubtitleAttributeWarning)
+                    warnings.warn(f"Failed to parse {field}, using default{location}", SubtitleAttributeWarning)
                     return 0
             case "borderstyle" | "encoding" | "marginl" | "marginr" | "marginv" | "alphalevel":
                 try:
                     return int(value)
                 except ValueError:
-                    warnings.warn(f"Failed to parse {field}, using default", SubtitleAttributeWarning)
+                    warnings.warn(f"Failed to parse {field}, using default{location}", SubtitleAttributeWarning)
                     # TODO - this is not entirely correct, the default for margin should be 0 if we're parsing SSAEvent
                     return getattr(SSAStyle.DEFAULT_STYLE, field)
             case "fontsize" | "scalex" | "scaley" | "spacing" | "angle" | "outline" | "shadow":
                 try:
                     return float(value)
                 except ValueError:
-                    warnings.warn(f"Failed to parse {field}, using default", SubtitleAttributeWarning)
+                    warnings.warn(f"Failed to parse {field}, using default{location}", SubtitleAttributeWarning)
                     return getattr(SSAStyle.DEFAULT_STYLE, field)
             case "marked":
                 return value.endswith("1")
@@ -355,7 +575,7 @@ class SubstationFormat(FormatBase):
                     else:
                         return Alignment.from_ssa_alignment(int(value))
                 except ValueError:
-                    warnings.warn("Failed to parse alignment, using default", SubtitleAttributeWarning)
+                    warnings.warn(f"Failed to parse alignment, using default{location}", SubtitleAttributeWarning)
                     return getattr(SSAStyle.DEFAULT_STYLE, field)
             case "fontname":
                 return value.strip()
