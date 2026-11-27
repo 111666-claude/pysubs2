@@ -148,6 +148,22 @@ Example file::
 .. versionchanged:: 1.8.0
    Added basic support for TTML subtitle format.
 
+The reader understands clock-times (``HH:MM:SS.fraction``) and offset-times
+with ``h``, ``m``, ``s`` and ``ms`` metrics, as well as frame (``48f``) and
+tick (``75t``) offsets. Frame/tick conversion uses the document parameters on
+the ``<tt>`` element:
+
+- ``ttp:frameRate`` -- frames per second (TTML default ``30``);
+- ``ttp:frameRateMultiplier`` -- ``"numerator denominator"`` ratio scaling the
+  frame rate (default ``"1 1"``, eg. ``"1000 1001"`` for NTSC);
+- ``ttp:tickRate`` -- ticks per second.
+
+For example, with ``ttp:frameRate="24"``, ``48f`` is 2000 ms and ``72f`` is
+3000 ms; with ``ttp:tickRate="50"``, ``75t`` is 1500 ms. These rates can also
+be supplied as ``frame_rate``, ``frame_rate_multiplier`` and ``tick_rate``
+reader keyword arguments, which override the document. Invalid or non-positive
+rates raise ``ValueError``.
+
 SAMI
 ~~~~
 
